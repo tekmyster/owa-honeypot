@@ -1,0 +1,27 @@
+# Changelog
+
+## Unreleased
+
+- No unreleased changes.
+
+## 1.2.0 - 2026-08-08
+
+- Added server-validated OWA session cookies and persistent SQLite correlation state.
+- Added HMAC-based actor IDs and random per-request IDs.
+- Added normalized URI families, interaction classes, and active-URI counters.
+- Added trusted-proxy validation before accepting forwarded client addresses.
+- Added session and actor request, credential-attempt, and URI-count telemetry.
+- Added local confidence reasons and downstream `edl_candidate` telemetry.
+- Preserved raw username, password, and request-body evidence.
+- Closed SQLite connections deterministically after each state transaction.
+- Bounded request-body capture to one MiB by default.
+- Added T-Pot-compatible JSONL output and optional Elastic delivery.
+- Changed the default internal listener port to `8088`.
+- Added unit tests, GitHub Actions validation, container packaging, release notes,
+  security guidance, and operator troubleshooting.
+
+## 1.1.0 - 2025-05-16
+
+- Added structured JSON logging and optional Elasticsearch delivery.
+- Added the Flask application factory and common OWA/Exchange decoy routes.
+- Added IIS and ASP.NET response-header emulation.
