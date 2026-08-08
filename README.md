@@ -17,12 +17,20 @@ The decoy is intentionally designed to receive hostile Internet traffic. It is n
 
 The current release is deployed and validated in a T-Pot integration using a TLS-terminating reverse proxy, persistent JSONL/state storage, Elastic ingestion, and downstream firewall EDL enforcement.
 
+The default persona intentionally presents Exchange Server 2016 CU9 build
+`15.1.1466.3` on IIS 8.5. It is obsolete by design so legacy Exchange probes
+are drawn into the monitored path, while the application, reverse proxy,
+network controls, and downstream scorer remain separate detection layers. See
+[Legacy Exchange persona](docs/LEGACY_EXCHANGE_PERSONA.md).
+
 Validated:
 
 - OWA landing and login flow, including desktop and mobile layout handling.
 - Form and HTTP Basic credential evidence capture.
 - T-Pot-compatible JSONL output and optional direct Elastic shipping.
 - Trusted-proxy source attribution.
+- Endpoint-specific OWA, ECP, EWS, ActiveSync, PowerShell, and RPC behavior.
+- Stable Exchange build and frontend/backend identity headers.
 - Secure, server-validated session cookies and persistent actor/session counters.
 - Three-attempt and three-active-URI candidate telemetry.
 - Raw credential and request-body retention.
@@ -38,8 +46,12 @@ Any system running this project should be isolated from production workloads. Th
 
 ## Key Features
 
-- Realistic IIS/ASP.NET and OWA response behavior.
-- OWA, EWS, Autodiscover, ECP, ActiveSync, PowerShell, RPC, and related decoy routes.
+- Deliberately legacy IIS/ASP.NET and Exchange 2016 CU9 response behavior.
+- OWA forms authentication and ECP-to-OWA forms redirects.
+- EWS, ActiveSync, PowerShell, and RPC-specific authentication challenges.
+- ActiveSync OPTIONS protocol and command advertisement.
+- Autodiscover intentionally excluded so it can remain owned by the production
+  mail platform.
 - Raw form, Basic-auth, header, query, and request-body evidence.
 - One JSON object per line for Filebeat, Logstash, and T-Pot.
 - Optional direct Elasticsearch delivery.
@@ -119,6 +131,11 @@ Important settings:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8088` | Internal Flask listener port. |
+| `EXCHANGE_BUILD` | `15.1.1466.3` | Advertised legacy Exchange build. |
+| `IIS_SERVER` | `Microsoft-IIS/8.5` | Advertised IIS server header. |
+| `EXCHANGE_FRONTEND_SERVER` | `MAIL01` | Stable frontend identity. |
+| `EXCHANGE_BACKEND_SERVER` | `MAIL01` | Stable backend identity. |
+| `EXCHANGE_AUTH_REALM` | `owa` | Basic-auth challenge realm. |
 | `TPOT_LOG_PATH` | `/var/log/owa-honeypot/owa-honeypot.jsonl` | Persistent JSONL event stream. |
 | `SESSION_STATE_PATH` | Beside the JSONL file | SQLite correlation state. |
 | `CORRELATION_KEY_PATH` | Beside the JSONL file | Persistent HMAC key used for actor IDs. |
@@ -129,6 +146,10 @@ Important settings:
 | `REMOTE_ELK_ENABLE` | `false` | Enables direct Elasticsearch delivery. |
 
 Only add addresses that directly proxy traffic to this application to `TRUSTED_PROXY_NETWORKS`. Do not trust all private address space by default.
+
+The honeypot does not register an Autodiscover endpoint. Keep the reverse-proxy
+rules for the production Autodiscover hostname and path ahead of any generic
+OWA routing.
 
 ## Data and Scoring
 
@@ -145,6 +166,8 @@ The application emits local confidence fields and an `edl_candidate` signal. The
 - Restrict container egress to the destinations required for logging and time synchronization.
 - Review [TROUBLESHOOTING.md](TROUBLESHOOTING.md) before a cutover or rollback.
 - Review [SECURITY.md](SECURITY.md) for the deployment boundary and vulnerability-reporting guidance.
+- Validate the endpoint persona against
+  [docs/LEGACY_EXCHANGE_PERSONA.md](docs/LEGACY_EXCHANGE_PERSONA.md).
 
 ## Screenshots
 

@@ -35,6 +35,24 @@
 - Alert if the JSONL source timestamp becomes stale; a stale feed must not look
   like a clean feed.
 
+## Autodiscover Reaches the Honeypot
+
+The honeypot intentionally does not register Autodiscover. Correct the reverse
+proxy's hostname and path precedence so the production mail platform owns that
+traffic. Do not add an Autodiscover catch-all to the honeypot as a workaround.
+
+## Exchange Endpoint Probes Are Not Logged
+
+- Confirm the request reached this application rather than another virtual
+  host.
+- EWS, ActiveSync, PowerShell, and RPC requests should emit
+  `event_type=exchange_endpoint` before returning a response.
+- Check `attempted_endpoints`, `authorization_scheme`,
+  `auth_material_present`, `challenge_schemes`, and
+  `endpoint_behavior`.
+- A challenge without an Authorization header is an endpoint probe, not a
+  credential attempt.
+
 ## Actor IDs Changed After a Restart
 
 - Confirm `CORRELATION_KEY_PATH` points to persistent storage.

@@ -43,6 +43,11 @@ SESSION_COOKIE_NAME = os.getenv('SESSION_COOKIE_NAME', 'ASP.NET_SessionId')
 SESSION_IDLE_SECONDS = int(os.getenv('SESSION_IDLE_SECONDS', '1800'))
 SESSION_ABSOLUTE_SECONDS = int(os.getenv('SESSION_ABSOLUTE_SECONDS', '86400'))
 MAX_BODY_BYTES = int(os.getenv('MAX_BODY_BYTES', '1048576'))
+EXCHANGE_BUILD = os.getenv('EXCHANGE_BUILD', '15.1.1466.3')
+IIS_SERVER = os.getenv('IIS_SERVER', 'Microsoft-IIS/8.5')
+EXCHANGE_FRONTEND_SERVER = os.getenv('EXCHANGE_FRONTEND_SERVER', 'MAIL01')
+EXCHANGE_BACKEND_SERVER = os.getenv('EXCHANGE_BACKEND_SERVER', 'MAIL01')
+EXCHANGE_AUTH_REALM = os.getenv('EXCHANGE_AUTH_REALM', 'owa')
 SESSION_STATE_PATH = os.getenv(
     'SESSION_STATE_PATH',
     os.path.join(os.path.dirname(TPOT_LOG_PATH), 'owapot-state.sqlite3'),
@@ -107,7 +112,7 @@ def classify_uri(path, method):
         r'\.(?:css|js|gif|png|jpe?g|ico|svg|woff2?|ttf|eot)$', value
     ):
         return value, 'static_asset', False, 'asset'
-    if value in ('/', '/exchange', '/exchange/', '/webmail', '/webmail/'):
+    if value in ('/', '/owa', '/owa/', '/exchange', '/exchange/', '/webmail', '/webmail/'):
         return value, 'landing', False, 'landing'
     if value == '/owa/auth.owa':
         if method == 'POST':
@@ -118,7 +123,6 @@ def classify_uri(path, method):
 
     first = value.strip('/').split('/', 1)[0] or 'root'
     known = {
-        'autodiscover': 'autodiscover',
         'ecp': 'ecp',
         'ews': 'ews',
         'microsoft-server-activesync': 'activesync',
@@ -345,6 +349,9 @@ def detect_exploit(req):
 # Build Flask app
 def create_app():
     app = Flask(__name__, instance_relative_config=True)
+    # Preserve the requested Exchange virtual-directory spelling instead of
+    # leaking Werkzeug's preferred rule through automatic 308 redirects.
+    app.url_map.redirect_defaults = False
     app.config.from_mapping(
         SECRET_KEY=os.getenv('SECRET_KEY', 'dev'),
         MAX_CONTENT_LENGTH=MAX_BODY_BYTES,
@@ -476,6 +483,13 @@ def create_app():
             'referer': request.headers.get('Referer', ''),
             'x_forwarded_for': request.headers.get('X-Forwarded-For', ''),
             'auth_type': fields.get('auth_type'),
+            'authorization_scheme': fields.get('authorization_scheme', ''),
+            'auth_material_present': bool(fields.get('auth_material_present')),
+            'challenge_schemes': fields.get('challenge_schemes', []),
+            'endpoint_behavior': fields.get('endpoint_behavior', ''),
+            'exchange_build': EXCHANGE_BUILD,
+            'exchange_frontend_server': EXCHANGE_FRONTEND_SERVER,
+            'exchange_backend_server': EXCHANGE_BACKEND_SERVER,
             'credential_submitted': credential_submitted,
             'malicious_confidence': confidence_score,
             'edl_candidate': edl_candidate,
@@ -495,10 +509,69 @@ def create_app():
         @wraps(f)
         def wrapped(*args, **kwargs):
             resp = make_response(f(*args, **kwargs))
-            for k, v in {'Server': 'Microsoft-IIS/7.5', 'X-Powered-By': 'ASP.NET'}.items():
+            request_id = g.request_id
+            request_guid = (
+                f'{request_id[:8]}-{request_id[8:12]}-{request_id[12:16]}-'
+                f'{request_id[16:20]}-{request_id[20:]}'
+            )
+            headers = {
+                'Server': IIS_SERVER,
+                'X-Powered-By': 'ASP.NET',
+                'X-AspNet-Version': '4.0.30319',
+                'X-OWA-Version': EXCHANGE_BUILD,
+                'X-FEServer': EXCHANGE_FRONTEND_SERVER,
+                'X-BEServer': EXCHANGE_BACKEND_SERVER,
+                'request-id': request_guid,
+                'Cache-Control': 'no-cache, no-store',
+                'Pragma': 'no-cache',
+                'Expires': '-1',
+            }
+            for k, v in headers.items():
                 resp.headers[k] = v
             return resp
         return wrapped
+
+    def authorization_fields():
+        raw_authorization = request.headers.get('Authorization', '').strip()
+        scheme = raw_authorization.split(None, 1)[0] if raw_authorization else ''
+        username = ''
+        password = ''
+        auth = request.authorization
+        if auth and (auth.type or '').lower() == 'basic':
+            username = auth.username or ''
+            password = auth.password or ''
+        return {
+            'authorization_scheme': scheme,
+            'auth_material_present': bool(raw_authorization),
+            'credential_submitted': bool(raw_authorization),
+            'username': username,
+            'password': password,
+        }
+
+    def log_endpoint(status_code, behavior, challenges=()):
+        fields = authorization_fields()
+        if fields['auth_material_present']:
+            record_credential_attempt()
+        log_event(
+            event_type='exchange_endpoint',
+            auth_type=(fields['authorization_scheme'] or 'none').lower(),
+            attempted_endpoints=[request.path],
+            status_code=status_code,
+            endpoint_behavior=behavior,
+            challenge_schemes=list(challenges),
+            **fields,
+        )
+
+    def challenge_response(challenges):
+        log_endpoint(401, 'authentication_challenge', challenges)
+        response = Response('', status=401)
+        for challenge in challenges:
+            response.headers.add('WWW-Authenticate', challenge)
+        return response
+
+    def redirect_endpoint(location, behavior):
+        log_endpoint(302, behavior)
+        return redirect(location, 302)
 
     # Error handlers
     @app.errorhandler(413)
@@ -513,6 +586,12 @@ def create_app():
         log_event(status_code=404)
         return render_template('404.html'), 404
 
+    @app.errorhandler(405)
+    @add_headers
+    def method_not_allowed(e):
+        log_event(status_code=405, endpoint_behavior='method_not_allowed')
+        return Response('Method Not Allowed', status=405)
+
     @app.errorhandler(403)
     @add_headers
     def forbidden(e):
@@ -525,25 +604,6 @@ def create_app():
         log_event(status_code=401)
         return render_template('401.html'), 401
 
-    # Basic auth stub decorator
-    def check_auth(username, password):
-        record_credential_attempt()
-        log_event(auth_type='basic', username=username, password=password, credential_submitted=bool(username or password))
-        return False
-
-    def authenticate():
-        return Response('Login required', 401,
-                        {'WWW-Authenticate': 'Basic realm="Login Required"'})
-
-    def requires_auth(f):
-        @wraps(f)
-        def dec(*args, **kwargs):
-            auth = request.authorization
-            if not auth or not check_auth(auth.username, auth.password):
-                return authenticate()
-            return f(*args, **kwargs)
-        return dec
-
     # OWA login flow with explicit blank user/pass handling
     @app.route('/owa/auth.owa', methods=['GET', 'POST'])
     @add_headers
@@ -555,8 +615,18 @@ def create_app():
 
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '').strip()
-        record_credential_attempt()
-        log_event(event_type='owa_login', auth_type='form', username=username, password=password, status_code=200, credential_submitted=bool(username or password))
+        credential_submitted = bool(username or password)
+        if credential_submitted:
+            record_credential_attempt()
+        log_event(
+            event_type='owa_login',
+            auth_type='form',
+            username=username,
+            password=password,
+            status_code=200,
+            auth_material_present=credential_submitted,
+            credential_submitted=credential_submitted,
+        )
 
         if not username:
             error = "You didn't enter a user name. Please try again."
@@ -571,7 +641,13 @@ def create_app():
     @app.route('/owa/auth/logon.aspx')
     @add_headers
     def owa_logon():
-        return redirect('/owa/auth.owa'), 302
+        return redirect_endpoint('/owa/auth.owa', 'owa_logon_redirect')
+
+    @app.route('/owa')
+    @app.route('/owa/')
+    @add_headers
+    def owa_root():
+        return redirect_endpoint('/owa/auth.owa', 'owa_root_redirect')
 
     # Static assets
     @app.route('/owa/auth/15.1.1466/themes/resources/segoeui-regular.ttf')
@@ -589,23 +665,94 @@ def create_app():
     def favicon():
         return send_from_directory(app.static_folder, 'favicon.ico', conditional=True)
 
-    # Stub endpoints
+    basic_challenge = f'Basic realm="{EXCHANGE_AUTH_REALM}"'
+
+    # Exchange Control Panel uses the same forms-authentication surface as OWA.
+    @app.route('/ecp', defaults={'subpath': ''}, methods=['GET', 'POST', 'HEAD'])
+    @app.route('/ecp/', defaults={'subpath': ''}, methods=['GET', 'POST', 'HEAD'])
+    @app.route('/ecp/<path:subpath>', methods=['GET', 'POST', 'HEAD'])
+    @add_headers
+    def ecp(subpath):
+        return redirect_endpoint('/owa/auth.owa?url=/ecp/&reason=0', 'ecp_forms_redirect')
+
+    # EWS exposes Basic and Windows-integrated authentication on the selected
+    # legacy Exchange persona.
+    @app.route('/EWS', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/EWS/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/EWS/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/ews', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/ews/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/ews/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @add_headers
+    def ews(subpath):
+        return challenge_response(('Negotiate', 'NTLM', basic_challenge))
+
+    # Exchange ActiveSync advertises its supported protocol surface to OPTIONS
+    # requests and challenges all other unauthenticated traffic.
+    @app.route('/Microsoft-Server-ActiveSync', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/Microsoft-Server-ActiveSync/', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/microsoft-server-activesync', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/microsoft-server-activesync/', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @add_headers
+    def active_sync():
+        if request.method == 'OPTIONS':
+            log_endpoint(200, 'activesync_options')
+            response = Response('', status=200)
+            response.headers['MS-ASProtocolVersions'] = '2.5,12.0,12.1,14.0,14.1,16.0,16.1'
+            response.headers['MS-ASProtocolCommands'] = (
+                'Sync,SendMail,SmartForward,SmartReply,GetAttachment,'
+                'FolderSync,FolderCreate,FolderDelete,FolderUpdate,MoveItems,'
+                'GetItemEstimate,MeetingResponse,Search,Settings,Ping,'
+                'ItemOperations,Provision,ResolveRecipients,ValidateCert'
+            )
+            response.headers['Allow'] = 'OPTIONS, POST'
+            return response
+        return challenge_response((basic_challenge,))
+
+    # Remote PowerShell commonly exposes Basic and Windows-integrated
+    # authentication on older on-premises deployments.
+    @app.route('/PowerShell', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/PowerShell/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/PowerShell/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/powershell', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/powershell/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/powershell/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @add_headers
+    def powershell(subpath):
+        return challenge_response((basic_challenge, 'Negotiate', 'NTLM'))
+
+    # Outlook Anywhere / RPC presents Windows-integrated authentication.
+    @app.route('/Rpc', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/Rpc/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/Rpc/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/rpc', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/rpc/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/rpc/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/RpcWithCert', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/RpcWithCert/', defaults={'subpath': ''}, methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @app.route('/RpcWithCert/<path:subpath>', methods=['GET', 'POST', 'OPTIONS', 'HEAD'])
+    @add_headers
+    def rpc(subpath):
+        return challenge_response(('Negotiate', 'NTLM'))
+
+    # Autodiscover is intentionally not registered here. It is owned by the
+    # production mail platform and must remain separately routed.
+
+    # Generic legacy Exchange/IIS endpoints still produce a complete event
+    # before returning an authentication challenge.
     stub_paths = [
-        '/Abs/', '/aspnet_client/', '/Autodiscover/', '/AutoUpdate/', '/CertEnroll/',
+        '/Abs/', '/aspnet_client/', '/AutoUpdate/', '/CertEnroll/',
         '/CertSrv/', '/Conf/', '/DeviceUpdateFiles_Ext/', '/DeviceUpdateFiles_Int/',
-        '/ecp/', '/Etc/', '/EWS/', '/Exchweb/', '/GroupExpansion/',
-        '/Microsoft-Server-ActiveSync/', '/OAB/', '/ocsp/', '/PhoneConferencing/',
-        '/PowerShell/', '/Public/', '/RequestHandler/', '/RequestHandlerExt/',
-        '/Rgs/', '/Rpc/', '/RpcWithCert/', '/UnifiedMessaging/'
+        '/Etc/', '/Exchweb/', '/GroupExpansion/', '/OAB/', '/ocsp/',
+        '/PhoneConferencing/', '/Public/', '/RequestHandler/',
+        '/RequestHandlerExt/', '/Rgs/', '/UnifiedMessaging/'
     ]
     for idx, path in enumerate(stub_paths):
         endpoint = f'stub_{idx}'
         def mkview(p):
             @add_headers
-            @requires_auth
             def view():
-                log_event(auth_type='basic', attempted_endpoints=[p], status_code=302)
-                return redirect('/owa/auth.owa')
+                return challenge_response((basic_challenge,))
             return view
         app.add_url_rule(path, endpoint, mkview(path))
 

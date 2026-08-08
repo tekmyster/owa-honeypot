@@ -12,6 +12,14 @@
 - Added trusted-proxy validation before accepting forwarded client addresses.
 - Added session and actor request, credential-attempt, and URI-count telemetry.
 - Added local confidence reasons and downstream `edl_candidate` telemetry.
+- Added a coherent Exchange 2016 CU9 and IIS 8.5 legacy persona.
+- Added distinct OWA/ECP forms behavior and EWS, ActiveSync, PowerShell, and RPC
+  authentication challenges.
+- Added ActiveSync OPTIONS protocol advertisement.
+- Logged unauthenticated endpoint probes before returning their challenges.
+- Excluded Autodiscover so it remains separately routed to the production mail
+  platform.
+- Stopped counting blank OWA form submissions as credential attempts.
 - Preserved raw username, password, and request-body evidence.
 - Closed SQLite connections deterministically after each state transaction.
 - Bounded request-body capture to one MiB by default.
