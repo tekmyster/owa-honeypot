@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- No unreleased changes.
+- Raised the minimum Flask version to 3.1.3 so new installations cannot resolve
+  to releases affected by the cache/session security advisories fixed upstream.
+- Added a dependency-policy regression test for the supported Flask range.
 
 ## 1.2.0 - 2026-08-08
 
