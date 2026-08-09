@@ -1,225 +1,195 @@
-# owa-honeypot
+# Tekmyster OWA Honeypot
 
-A Flask-based Outlook Web Access (OWA) honeypot, T-Pot friendly, with ELK integration and structured JSON logging.
+An Outlook Web Access decoy for T-Pot, container deployments, and structured security telemetry.
 
----
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-yellow.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](requirements.txt)
+[![Release: 1.2.0](https://img.shields.io/badge/release-1.2.0-blue.svg)](RELEASE.md)
+[![Tests](https://github.com/tekmyster/owa-honeypot/actions/workflows/test.yml/badge.svg)](https://github.com/tekmyster/owa-honeypot/actions/workflows/test.yml)
 
-![OWA Honeypot Base Screen](docs/OWA_honeypot_1.png)
+Tekmyster OWA Honeypot presents a realistic Outlook Web Access login surface, records submitted credentials and request evidence, and emits normalized JSONL events for Elastic/T-Pot ingestion. Server-validated sessions, HMAC-based actor correlation, URI classification, and persistent counters let downstream scoring connect both fast scans and slow attackers.
 
-## What’s New in v1.1.0
+The decoy is intentionally designed to receive hostile Internet traffic. It is not an email server, authentication service, or replacement for Exchange.
 
-* **ELK Stack Integration**
-  Stream structured JSON logs to Elasticsearch via env vars: `REMOTE_ELK_ENABLE`, `ELK_URL`, `ELK_USER`, `ELK_PASS`, `ELK_INDEX`, `ELK_USE_SSL`.
-* **Structured JSON Logging**
-  Powered by `pythonjsonlogger`, capturing `@timestamp`, `client_ip`, `method`, `uri_path`, `user_agent`, and more.
-  Logs to stdout and a local `dumpass.log` file for offline review.
-* **Modular Flask Architecture**
-  Factory pattern (`create_app()`) for extensibility and testing.
-  Central `log_event()` helper abstracts form- and Basic-auth logging.
-  Stubbed `detect_exploit()` for future signature- or threshold-based detection.
-* **Realistic IIS/ASP.NET Emulation**
-  Responses include `Server: Microsoft-IIS/7.5` and `X-Powered-By: ASP.NET` headers.
-  Custom 401, 403, and 404 pages log and serve your own templates.
-* **Comprehensive OWA Endpoint Coverage**
-  Over 20 common Exchange/OWA routes (EWS, Autodiscover, OAB, PowerShell, etc.).
-* **Secure Defaults & Cleanup**
-  Overwrites `dumpass.log` on startup and isolates config in Flask’s `instance_path`.
+## Project Status
 
----
+**Status: Operational sensor — 1.2.0**
 
-## Features
+The current release is deployed and validated in a T-Pot integration using a TLS-terminating reverse proxy, persistent JSONL/state storage, Elastic ingestion, and downstream firewall EDL enforcement.
 
-* Stream to ELK/Elastic for real-time analysis
-* Detailed JSON event logging
-* Flexible Flask factory pattern
-* Emulated Exchange headers & errors
-* Single-file Python script, env-driven
-* Stub for custom exploit detection
-* Secure-by-default logging and config isolation
+The default persona intentionally presents Exchange Server 2016 CU9 build
+`15.1.1466.3` on IIS 8.5. It is obsolete by design so legacy Exchange probes
+are drawn into the monitored path, while the application, reverse proxy,
+network controls, and downstream scorer remain separate detection layers. See
+[Legacy Exchange persona](docs/LEGACY_EXCHANGE_PERSONA.md).
 
----
+Validated:
 
-## Prerequisites
+- OWA landing and login flow, including desktop and mobile layout handling.
+- Form and HTTP Basic credential evidence capture.
+- T-Pot-compatible JSONL output and optional direct Elastic shipping.
+- Trusted-proxy source attribution.
+- Endpoint-specific OWA, ECP, EWS, ActiveSync, PowerShell, and RPC behavior.
+- Stable Exchange build and frontend/backend identity headers.
+- Secure, server-validated session cookies and persistent actor/session counters.
+- Three-attempt and three-active-URI candidate telemetry.
+- Raw credential and request-body retention.
+- Container startup and isolated correlation smoke tests.
 
-* Python 3.7+
-* Flask
-* `pythonjsonlogger`
+Deployment-specific firewall automation, cumulative cross-honeypot scoring, allowlists, stale-source monitoring, and jail expiration are intentionally outside this application. The downstream enforcement service remains authoritative.
 
----
+## Why This Project Exists
+
+A normal web server log can show individual requests but often loses the thread between a landing-page visit, endpoint discovery, and later credential attempts. This project adds correlation and classification at the decoy so those events can be evaluated together without turning the honeypot into the firewall controller.
+
+Any system running this project should be isolated from production workloads. The decoy should have no path to real mailboxes, directories, credentials, administrative networks, or trusted application data.
+
+## Key Features
+
+- Deliberately legacy IIS/ASP.NET and Exchange 2016 CU9 response behavior.
+- OWA forms authentication and ECP-to-OWA forms redirects.
+- EWS, ActiveSync, PowerShell, and RPC-specific authentication challenges.
+- ActiveSync OPTIONS protocol and command advertisement.
+- Autodiscover intentionally excluded so it can remain owned by the production
+  mail platform.
+- Raw form, Basic-auth, header, query, and request-body evidence.
+- One JSON object per line for Filebeat, Logstash, and T-Pot.
+- Optional direct Elasticsearch delivery.
+- Random per-request and server-validated session identifiers.
+- HMAC-derived actor correlation using source address, user agent, and host.
+- SQLite-backed session, request, credential-attempt, and active-URI counters.
+- Normalized URI families and interaction classes.
+- Trusted-proxy-aware parsing of `X-Forwarded-For` and `X-Real-IP`.
+- Scoring reasons and `edl_candidate` telemetry for an external enforcement pipeline.
+- Secure, HttpOnly, SameSite=Lax `ASP.NET_SessionId` cookies.
+- Persistent correlation key and state paths suitable for bind mounts.
+
+## Architecture
+
+```text
+Internet
+   |
+TLS reverse proxy
+   |
+Tekmyster OWA Honeypot
+   |-- JSONL evidence
+   |-- SQLite correlation state
+   `-- optional direct Elastic delivery
+             |
+       downstream scorer
+             |
+       firewall EDL / jail
+```
+
+The application observes and classifies. It does not edit firewall policy. See [Session correlation and scoring](docs/SESSION_CORRELATION.md) for the event contract.
 
 ## Installation
 
-```bash
-git clone https://github.com/tekmyster/owa-honeypot.git /opt/owa-honeypot
-cd /opt/owa-honeypot
-python3 -m venv env
-source env/bin/activate
-pip install -r requirements.txt
-```
-
-Copy your `.env` file into `/opt/owa-honeypot/.env` (see **Configuration**).
-
----
-
-## Configuration
-
-Create a `.env` in the project root:
-
-```dotenv
-# Flask settings
-FLASK_APP=owa_pot.py
-FLASK_ENV=production
-PORT=80
-
-# Local log file
-DUMPASS_LOG=./dumpass.log
-
-# ELK integration
-REMOTE_ELK_ENABLE=true
-ELK_URL=https://elk.example.com:9200
-ELK_USER=elastic
-ELK_PASS=changeme
-ELK_INDEX=owa-honeypot-logs
-ELK_USE_SSL=true
-```
-
----
-
-## Usage & Screenshots
-
-### Screenshot Legend
-
-| # | Description              | Image                                             |
-| - | ------------------------ | ------------------------------------------------- |
-| 0 | Console output           | ![Console Output](docs/OWA_honeypot_0.png)        |
-| 1 | First load / Base screen | ![Base Screen](docs/OWA_honeypot_1.png)           |
-| 2 | Incorrect user/password  | ![Incorrect Credentials](docs/OWA_honeypot_2.png) |
-| 3 | No password entered      | ![No Password](docs/OWA_honeypot_3.png)           |
-| 4 | No username entered      | ![No Username](docs/OWA_honeypot_4.png)           |
-| 5 | JSON log output          | ![Log Output](docs/OWA_honeypot_5.png)            |
-
-#### Run the App
+### Source installation
 
 ```bash
-# Activate venv, then:
+git clone https://github.com/tekmyster/owa-honeypot.git
+cd owa-honeypot
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+Load the environment file with your service manager or container runtime, then start the application:
+
+```bash
 python owa_pot.py
 ```
 
-> **Tip:** Place this behind a TLS-terminating proxy (e.g. Nginx, Traefik) on port 443.
+The default listener is `0.0.0.0:8088`.
 
----
-
-## Debian/Ubuntu Service Setup
-
-Run owa-honeypot as a systemd service, with a nightly 3 AM restart.
-
-### 1. Install Dependencies
+### Container installation
 
 ```bash
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip git
-
-git clone https://github.com/tekmyster/owa-honeypot.git /opt/owa-honeypot
-cd /opt/owa-honeypot
-python3 -m venv env
-source env/bin/activate
-pip install -r requirements.txt
-deactivate
+docker build -t tekmyster-owa-honeypot:1.2.0 .
+docker run -d \
+  --name owa-honeypot \
+  --restart unless-stopped \
+  -p 127.0.0.1:8088:8088 \
+  --env-file .env \
+  -v owa-honeypot-data:/var/log/owa-honeypot \
+  tekmyster-owa-honeypot:1.2.0
 ```
 
-Copy your `.env` to `/opt/owa-honeypot/.env`.
+Publish the reverse proxy, not the Flask development listener, to the Internet. Terminate TLS at the proxy because the session cookie is intentionally marked `Secure`.
 
-### 2. Create `owa-honeypot.service`
+For an offline T-Pot build, pre-stage the required Python wheels or use an approved internal package source. Do not add credentials or private registry tokens to the image.
 
-`/etc/systemd/system/owa-honeypot.service`:
+## Configuration
 
-```ini
-[Unit]
-Description=OWA Honeypot Service
-After=network.target
+Start with [.env.example](.env.example).
 
-[Service]
-Type=simple
-User=www-data
-Group=www-data
-WorkingDirectory=/opt/owa-honeypot
-EnvironmentFile=/opt/owa-honeypot/.env
-ExecStart=/opt/owa-honeypot/env/bin/python /opt/owa-honeypot/owa_pot.py
-Restart=on-failure
-RestartSec=5s
+Important settings:
 
-[Install]
-WantedBy=multi-user.target
-```
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `8088` | Internal Flask listener port. |
+| `EXCHANGE_BUILD` | `15.1.1466.3` | Advertised legacy Exchange build. |
+| `IIS_SERVER` | `Microsoft-IIS/8.5` | Advertised IIS server header. |
+| `EXCHANGE_FRONTEND_SERVER` | `MAIL01` | Stable frontend identity. |
+| `EXCHANGE_BACKEND_SERVER` | `MAIL01` | Stable backend identity. |
+| `EXCHANGE_AUTH_REALM` | `owa` | Basic-auth challenge realm. |
+| `TPOT_LOG_PATH` | `/var/log/owa-honeypot/owa-honeypot.jsonl` | Persistent JSONL event stream. |
+| `SESSION_STATE_PATH` | Beside the JSONL file | SQLite correlation state. |
+| `CORRELATION_KEY_PATH` | Beside the JSONL file | Persistent HMAC key used for actor IDs. |
+| `TRUSTED_PROXY_NETWORKS` | `127.0.0.0/8` | Comma-separated direct proxy networks. |
+| `SESSION_IDLE_SECONDS` | `1800` | Idle lifetime for a session. |
+| `SESSION_ABSOLUTE_SECONDS` | `86400` | Maximum session lifetime. |
+| `MAX_BODY_BYTES` | `1048576` | Maximum captured request-body size. |
+| `REMOTE_ELK_ENABLE` | `false` | Enables direct Elasticsearch delivery. |
 
-### 3. Create Nightly Restart Timer
+Only add addresses that directly proxy traffic to this application to `TRUSTED_PROXY_NETWORKS`. Do not trust all private address space by default.
 
-`/etc/systemd/system/owa-honeypot-restart.timer`:
+The honeypot does not register an Autodiscover endpoint. Keep the reverse-proxy
+rules for the production Autodiscover hostname and path ahead of any generic
+OWA routing.
 
-```ini
-[Unit]
-Description=Nightly OWA Honeypot Restart
+## Data and Scoring
 
-[Timer]
-OnCalendar=*-*-* 03:00:00
-Persistent=true
+Events retain submitted usernames, passwords, and raw request bodies by design. This is honeypot evidence, not authentication data used by a real service. Never submit real credentials during testing.
 
-[Install]
-WantedBy=timers.target
-```
+The application emits local confidence fields and an `edl_candidate` signal. The downstream cumulative scorer owns the final policy. In the current integration, a total score of 80 or more produces a 30-day jail, including when an attacker accumulates evidence slowly across multiple honeypots.
 
-`/etc/systemd/system/owa-honeypot-restart.service`:
+## Operations
 
-```ini
-[Unit]
-Description=Restart OWA Honeypot Service
+- Persist the directory containing the JSONL log, SQLite database, and correlation key.
+- Back up the correlation key if stable actor IDs across rebuilds matter.
+- Monitor JSONL freshness and alert when the source becomes stale.
+- Keep the reverse proxy and ingestion path health-monitored.
+- Restrict container egress to the destinations required for logging and time synchronization.
+- Review [TROUBLESHOOTING.md](TROUBLESHOOTING.md) before a cutover or rollback.
+- Review [SECURITY.md](SECURITY.md) for the deployment boundary and vulnerability-reporting guidance.
+- Validate the endpoint persona against
+  [docs/LEGACY_EXCHANGE_PERSONA.md](docs/LEGACY_EXCHANGE_PERSONA.md).
 
-[Service]
-Type=oneshot
-ExecStart=/bin/systemctl restart owa-honeypot.service
-```
+## Screenshots
 
-### 4. Enable & Verify
+| View | Image |
+| --- | --- |
+| Console output | ![Console Output](docs/OWA_honeypot_0.png) |
+| Base screen | ![Base Screen](docs/OWA_honeypot_1.png) |
+| Incorrect credentials | ![Incorrect Credentials](docs/OWA_honeypot_2.png) |
+| Blank password | ![No Password](docs/OWA_honeypot_3.png) |
+| Blank username | ![No Username](docs/OWA_honeypot_4.png) |
+| JSON output | ![Log Output](docs/OWA_honeypot_5.png) |
 
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now owa-honeypot.service
-sudo systemctl enable --now owa-honeypot-restart.timer
-sudo systemctl status owa-honeypot.service
-sudo systemctl list-timers owa-honeypot-restart.timer
-```
+## Distribution Contents
 
----
+This repository contains the honeypot runtime, OWA templates and static assets, container configuration, tests, and operator documentation. It intentionally excludes captured credentials, event logs, SQLite state, HMAC keys, environment files, internal network details, deployment evidence, and firewall credentials.
 
-## Security & Best Practices
+## Upstream and Trademark Notice
 
-1. **Rate-Limit Auth Endpoints** – use Flask-Limiter.
-2. **Enforce HTTPS** – terminate TLS at a proxy.
-3. **Secure & Rotate Secrets** – vault your ELK credentials.
-4. **Threshold-Based Alerts** – extend `detect_exploit()` for anomalies.
-5. **Log Retention** – use `logrotate` on `dumpass.log`.
+This repository is derived from [joda32/owa-honeypot](https://github.com/joda32/owa-honeypot) and retains the Apache License 2.0. See [NOTICE](NOTICE) for attribution.
 
----
-
-## Upgrading from v1.0.x
-
-1. Backup your existing `dumpass.log`.
-
-2. Pull the latest and reinstall dependencies:
-
-   ```bash
-   git pull origin master
-   pip install -r requirements.txt
-   ```
-
-3. Restart the service:
-
-   ```bash
-   sudo systemctl restart owa-honeypot.service
-   ```
-
----
+Tekmyster OWA Honeypot is an independent security-research project. It is not affiliated with, endorsed by, or sponsored by Microsoft. Microsoft, Outlook, Exchange, Outlook Web Access, Windows, and related names may be trademarks of Microsoft Corporation.
 
 ## License
 
-Apache 2.0 © 2025 TekMyster
+Apache License 2.0. See [LICENSE](LICENSE).
